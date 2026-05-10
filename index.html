@@ -246,23 +246,13 @@ document.addEventListener('mousemove', e => {
   tRX =  ((e.clientY / innerHeight) * 2 - 1) * MAX_X;
 });
 
-let t = 0, lastMove = Date.now();
-document.addEventListener('mousemove', () => { lastMove = Date.now(); });
-
 (function loop() {
   requestAnimationFrame(loop);
-  t += 0.011;
-
-  if (Date.now() - lastMove > 2200) {
-    tRY = Math.sin(t * 0.55) * 0.28;
-    tRX = Math.sin(t * 0.38) * 0.10;
-  }
 
   cRX += (tRX - cRX) * 0.07;
   cRY += (tRY - cRY) * 0.07;
 
   if (headPart) {
-    // store initial rotation on first frame
     if (initialHeadRotX === 0 && initialHeadRotY === 0
         && (headPart.rotation.x !== 0 || headPart.rotation.y !== 0)) {
       initialHeadRotX = headPart.rotation.x;
@@ -270,10 +260,6 @@ document.addEventListener('mousemove', () => { lastMove = Date.now(); });
     }
     headPart.rotation.x = initialHeadRotX + cRX;
     headPart.rotation.y = initialHeadRotY + cRY;
-  }
-
-  if (model) {
-    model.position.y += (Math.sin(t * 0.72) * 0.05 - (model.position.y - (model._baseY || model.position.y))) * 0.1;
   }
 
   renderer.render(scene, camera);
