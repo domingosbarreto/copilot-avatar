@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+  <meta charset="UTF-8">
+  <title>Copilot Avatar 3D</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: radial-gradient(ellipse at 50% 55%, #0d1f46 0%, #04090f 100%);
+      overflow: hidden; height: 100vh;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      color: #fff;
+    }
+    canvas { display: block; }
+    #hint {
+      position: fixed; bottom: 28px; left: 50%;
+      transform: translateX(-50%);
+      color: rgba(255,255,255,0.25);
+      font-size: 11px;
+      letter-spacing: 3px; text-transform: uppercase;
+      pointer-events: none;
+    }
+    #loader {
+      position: fixed; inset: 0;
+      display: flex; align-items: center; justify-content: center;
+      background: rgba(0,0,0,0.6);
+      font-size: 14px; letter-spacing: 2px;
+      transition: opacity 0.4s;
+    }
+    #loader.hidden { opacity: 0; pointer-events: none; }
+    #error {
+      position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%);
+      max-width: 560px; padding: 24px 28px;
+      background: #1a1f2e; border: 1px solid #2a3550;
+      border-radius: 8px; font-size: 13px; line-height: 1.6;
+      display: none;
+    }
+    #error.show { display: block; }
+    #error code {
+      background: #0a0e16; padding: 2px 6px; border-radius: 4px;
+      color: #8ab4ff;
+    }
+  </style>
+</head>
+<body>
+
+<div id="loader">A carregar modelo…</div>
+<div id="error"></div>
+<div id="hint">mover o rato</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three":          "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+    "three/addons/":  "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE          from 'three';
+import { GLTFLoader }      from 'three/addons/loaders/GLTFLoader.js';
+import { FBXLoader }       from 'three/addons/loaders/FBXLoader.js';
+import { STLLoader }       from 'three/addons/loaders/STLLoader.js';
+import { DRACOLoader }     from 'three/addons/loaders/DRACOLoader.js';
+import { KTX2Loader }      from 'three/addons/loaders/KTX2Loader.js';
+import { MeshoptDecoder }  from 'three/addons/libs/meshopt_decoder.module.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+/* ════════════════════════════════════════════════════════════
+   CONFIG  ── altera o nome do ficheiro se for diferente
+════════════════════════════════════════════════════════════ */
+const MODEL_FILE = 'copilot.glb';   // suporta .glb, .gltf, .fbx, .stl
+
+/* ── Renderer / Scene / Camera ──────────────────────────────── */
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+document.body.prepend(renderer.domElement);
+
+const scene  = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(0, 0.5, 8);
+camera.lookAt(0, 0, 0);
+
+/* ── Soft uniform lighting (no reflections, no shine) ───────── */
+scene.add(new THREE.AmbientLight(0xffffff, 1.2));
+const hemi = new THREE.HemisphereLight(0xffffff, 0xb0c4ff, 0.6);
+scene.add(hemi);
+
+/* ════════════════════════════════════════════════════════════
+   LOAD THE MODEL
+════════════════════════════════════════════════════════════ */
+const loaderEl = document.getElementById('loader');
+const errorEl  = document.getElementById('error');
+
+const ext = MODEL_FILE.split('.').pop().toLowerCase();
+let loader;
+if (ext === 'glb' || ext === 'gltf') {
+  loader = new GLTFLoader();
+  // Decoder for Draco-compressed geometry
+  const draco = new DRACOLoader();
+  draco.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/libs/draco/');
+  loader.setDRACOLoader(draco);
+  // Decoder for KTX2 compressed textures
+  const ktx2 = new KTX2Loader();
+  ktx2.setTranscoderPath('https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/libs/basis/');
+  ktx2.detectSupport(renderer);
+  loader.setKTX2Loader(ktx2);
+  // Meshopt-compressed geometry
+  loader.setMeshoptDecoder(MeshoptDecoder);
+} else if (ext === 'fbx') {
+  loader = new FBXLoader();
+} else if (ext === 'stl') {
+  loader = new STLLoader();
+} else {
+  showError(`Formato .${ext} não suportado`);
+}
+
+let model = null;       // root group
+let headPart = null;    // node identified as the head (rotates with mouse)
+
+if (loader) {
+  loader.load(
+    MODEL_FILE,
+    (asset) => {
+      // GLTF returns { scene, ... }, FBX returns Group, STL returns BufferGeometry
+      if (asset.scene) {
+        model = asset.scene;
+      } else if (asset.isBufferGeometry) {
+        const mat = new THREE.MeshStandardMaterial({ color: 0x1a4fc8, roughness: 0.4 });
+        model = new THREE.Mesh(asset, mat);
+      } else {
+        model = asset;
+      }
+      onModelLoaded(model);
+    },
+    (xhr) => {
+      if (xhr.lengthComputable) {
+        const pct = Math.round((xhr.loaded / xhr.total) * 100);
+        loaderEl.textContent = `A carregar  ${pct}%`;
+      }
+    },
+    (err) => {
+      console.error('Loader error:', err);
+      const msg = (err && (err.message || err.toString())) || 'unknown error';
+      showError(`
+        <b>Erro ao carregar <code>${MODEL_FILE}</code></b><br><br>
+        <code style="display:block;white-space:pre-wrap;color:#ff8a8a;padding:8px;background:#0a0e16;border-radius:4px;">${msg}</code><br>
+        Vê a consola (F12) para o stack trace completo.
+      `);
+    }
+  );
+}
+
+/* ── Auto-fit camera + auto-detect head ─────────────────────── */
+function onModelLoaded(root) {
+  // 1. Center & scale to fit
+  const box = new THREE.Box3().setFromObject(root);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  const maxDim = Math.max(size.x, size.y, size.z);
+
+  const targetHeight = 4.0;                       // world units we want to fill
+  const scale = targetHeight / maxDim;
+  root.scale.setScalar(scale);
+  root.position.sub(center.multiplyScalar(scale));
+  root.position.y += 0.2;                         // slight visual offset
+
+  // 2. Kill shine on every PBR material (matte/flat look)
+  let meshCount = 0;
+  root.traverse(o => {
+    if (o.isMesh && o.material) {
+      meshCount++;
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      mats.forEach(m => {
+        if ('roughness'        in m) m.roughness        = 1.0;
+        if ('metalness'        in m) m.metalness        = 0.0;
+        if ('envMapIntensity'  in m) m.envMapIntensity  = 0.0;
+        if ('clearcoat'        in m) m.clearcoat        = 0.0;
+        if ('sheen'            in m) m.sheen            = 0.0;
+        if ('specularIntensity'in m) m.specularIntensity= 0.0;
+        m.needsUpdate = true;
+      });
+    }
+  });
+  console.log(`Model loaded — ${meshCount} mesh(es)`);
+
+  // 3. Try to find a "head" node
+  const HEAD_KEYWORDS = ['head', 'cabeca', 'cabeça', 'helmet', 'capacete'];
+  root.traverse(o => {
+    if (headPart) return;
+    if (!o.name) return;
+    const n = o.name.toLowerCase();
+    if (HEAD_KEYWORDS.some(k => n.includes(k))) {
+      headPart = o;
+      console.log('Head node found:', o.name);
+    }
+  });
+
+  // 4. Fallback: log the hierarchy so user can pick a node manually
+  if (!headPart) {
+    console.log('No "head" node detected. Rotating the whole model.');
+    console.log('Available named nodes:');
+    root.traverse(o => { if (o.name) console.log(' -', o.name, `(${o.type})`); });
+    headPart = root;        // rotate the whole thing
+  }
+
+  scene.add(root);
+
+  // Auto-fit camera distance based on bounding box after scaling
+  const newBox = new THREE.Box3().setFromObject(root);
+  const newSize = newBox.getSize(new THREE.Vector3());
+  const fitDistance = (newSize.y / 2) / Math.tan((camera.fov * Math.PI/180) / 2) * 1.4;
+  camera.position.set(0, newBox.getCenter(new THREE.Vector3()).y, fitDistance);
+  camera.lookAt(0, newBox.getCenter(new THREE.Vector3()).y, 0);
+
+  loaderEl.classList.add('hidden');
+}
+
+/* ── Ground shadow ──────────────────────────────────────────── */
+const ground = new THREE.Mesh(
+  new THREE.CircleGeometry(3, 48),
+  new THREE.ShadowMaterial({ opacity: 0.25 })
+);
+ground.rotation.x = -Math.PI / 2;
+ground.position.y = -2.5;
+ground.receiveShadow = true;
+scene.add(ground);
+
+/* ════════════════════════════════════════════════════════════
+   MOUSE TRACKING + IDLE + FLOAT
+════════════════════════════════════════════════════════════ */
+let tRX = 0, tRY = 0, cRX = 0, cRY = 0;
+const MAX_X = 0.32, MAX_Y = 0.55;
+
+let initialHeadRotX = 0, initialHeadRotY = 0;
+
+document.addEventListener('mousemove', e => {
+  tRY =  ((e.clientX / innerWidth)  * 2 - 1) * MAX_Y;
+  tRX =  ((e.clientY / innerHeight) * 2 - 1) * MAX_X;
+});
+
+let t = 0, lastMove = Date.now();
+document.addEventListener('mousemove', () => { lastMove = Date.now(); });
+
+(function loop() {
+  requestAnimationFrame(loop);
+  t += 0.011;
+
+  if (Date.now() - lastMove > 2200) {
+    tRY = Math.sin(t * 0.55) * 0.28;
+    tRX = Math.sin(t * 0.38) * 0.10;
+  }
+
+  cRX += (tRX - cRX) * 0.07;
+  cRY += (tRY - cRY) * 0.07;
+
+  if (headPart) {
+    // store initial rotation on first frame
+    if (initialHeadRotX === 0 && initialHeadRotY === 0
+        && (headPart.rotation.x !== 0 || headPart.rotation.y !== 0)) {
+      initialHeadRotX = headPart.rotation.x;
+      initialHeadRotY = headPart.rotation.y;
+    }
+    headPart.rotation.x = initialHeadRotX + cRX;
+    headPart.rotation.y = initialHeadRotY + cRY;
+  }
+
+  if (model) {
+    model.position.y += (Math.sin(t * 0.72) * 0.05 - (model.position.y - (model._baseY || model.position.y))) * 0.1;
+  }
+
+  renderer.render(scene, camera);
+})();
+
+/* ── Resize ─────────────────────────────────────────────────── */
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+/* ── Helpers ────────────────────────────────────────────────── */
+function showError(html) {
+  errorEl.innerHTML = html;
+  errorEl.classList.add('show');
+  loaderEl.classList.add('hidden');
+}
+</script>
+</body>
+</html>
